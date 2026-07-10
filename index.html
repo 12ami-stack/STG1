@@ -1,280 +1,118 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-<meta charset="UTF-8">
-<title>STG - チャージボム＆テトリス積み重ね</title>
-<style>
-  body { margin: 0; background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; color: white; font-family: sans-serif; }
-  canvas { background: #000; border: 2px solid #555; }
-  #ui { position: absolute; top: 10px; color: white; pointer-events: none; font-size: 14px; }
-</style>
+    <meta charset="UTF-8"><title>Carrier Landing Big Scale</title>
+    <style>
+        body { margin: 0; background: #111; color: #fff; font-family: sans-serif; overflow: hidden; }
+        canvas { display: block; background: linear-gradient(#112 50%, #224 80%, #002 100%); }
+        #ui { position: absolute; bottom: 10px; width: 100%; text-align: center; font-size: 16px; text-shadow: 1px 1px 2px #000; pointer-events: none; }
+    </style>
 </head>
 <body>
-  <div style="text-align:center">
-    <div id="ui">SCORE: 0</div>
-    <canvas id="gameCanvas" width="480" height="640"></canvas>
-    <p>[←][→]移動 / [SPACE]単発が最強弾・連射するほど弱くなる（最大連射は無効） / 長押し→離すとボム発動</p>
-  </div>
-
+    <canvas id="c"></canvas>
+    <div id="ui">【↑】加速 | 【←】【→】旋回 | 【スペース】攻撃<br>敵を3機以上倒し、速度を落として水平に空母へ着艦せよ！</div>
 <script>
-const canvas = document.getElementById('gameCanvas');
-const ctx = canvas.getContext('2d');
-const ui = document.getElementById('ui');
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+let jet, bullets, enemies, particles, msg, msgC, input = {}, S = 1.5; // S = 1.5倍スケール
 
-let stars = Array.from({length: 100}, () => ({ x: Math.random() * canvas.width, y: Math.random() * canvas.height, size: Math.random() * 2 + 1, speed: Math.random() * 3 + 1 }));
+const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+window.onresize = resize; resize();
 
-let score = 0;
-let player = { x: 225, y: 580, w: 30, h: 30 };
-let bullets = [];
-let enemies = [];
-let bombEffects = [];
-let keys = {};
-let gameOver = false;
+const reset = () => {
+    jet = { x: 225, y: canvas.height - 150, vx: 0, vy: 0, a: 0, alive: true, land: true, score: 0 };
+    bullets = []; enemies = []; particles = [];
+    msg = "READY: PRESS UP TO TAKE OFF"; msgC = "#0f0";
+};
 
-// --- 積み重ね（テトリス式）管理 ---
-const CELL = 30;
-const COLS = Math.floor(canvas.width / CELL);
-const STACK_BASE_Y = player.y; // 積み重ねの基準線＝自機と同じ高さ（画面には描画しない透明な空間）
-
-// ブロック種別：通常（黄）＋硬いブロック3種（色違い・耐久値が異なる）
-const BLOCK_TYPES = [
-  { color: '#ff0', hp: 1, weight: 55 }, // 通常
-  { color: '#0af', hp: 2, weight: 20 }, // 硬い（青）
-  { color: '#f80', hp: 3, weight: 15 }, // より硬い（橙）
-  { color: '#f0f', hp: 4, weight: 10 }, // 最も硬い（紫）
-];
-
-function pickBlockType() {
-  const total = BLOCK_TYPES.reduce((s, t) => s + t.weight, 0);
-  let r = Math.random() * total;
-  for (const t of BLOCK_TYPES) {
-    if (r < t.weight) return t;
-    r -= t.weight;
-  }
-  return BLOCK_TYPES[0];
-}
-
-// 実際に着地している敵ブロックを直接走査し、その列の一番上のブロックの
-// さらに一つ上（CELL分）に次のブロックが積み重なるようにする。
-// 何も積まれていない列は、自機と同じラインが着地の基準になる。
-function getLandY(col) {
-  let topY = STACK_BASE_Y + CELL;
-  enemies.forEach(e => {
-    if (e.landed && e.col === col) topY = Math.min(topY, e.y);
-  });
-  return topY - CELL;
-}
-
-// 列内のブロックが破壊された際、上に積まれていたブロックを詰めて落下させる
-function collapseColumn(col) {
-  const blocksInCol = enemies.filter(e => e.landed && e.col === col);
-  blocksInCol.sort((a, b) => b.y - a.y); // 下（yが大きい方）から順に並べる
-  blocksInCol.forEach((e, i) => {
-    e.fallTarget = STACK_BASE_Y - CELL * i;
-  });
-}
-
-// --- チャージショット管理 ---
-let frameCount = 0;
-let spaceHeld = false;
-let chargeStartFrame = 0;
-let shootCooldown = 0;
-const SHOOT_INTERVAL = 8;      // 連射間隔（フレーム）
-const CHARGE_THRESHOLD = 50;   // これ以上長押しし続けてから離すとボム発動
-
-window.addEventListener('keydown', e => {
-  keys[e.code] = true;
-  if (gameOver) { location.reload(); return; }
-  if (e.code === 'Space' && !spaceHeld) {
-    spaceHeld = true;
-    chargeStartFrame = frameCount;
-  }
-});
-window.addEventListener('keyup', e => {
-  keys[e.code] = false;
-  if (e.code === 'Space') {
-    if (spaceHeld) {
-      const holdFrames = frameCount - chargeStartFrame;
-      if (holdFrames >= CHARGE_THRESHOLD) {
-        triggerBomb();
-      }
+window.onkeydown = window.onkeyup = (e) => {
+    if (e.key === " " && e.type === "keydown" && !input[" "] && jet.alive && !jet.land) {
+        bullets.push({ x: jet.x + Math.cos(jet.a) * 30, y: jet.y + Math.sin(jet.a) * 30, vx: Math.cos(jet.a) * 10 + jet.vx, vy: Math.sin(jet.a) * 10, l: 60 });
     }
-    spaceHeld = false;
-  }
-});
+    if (e.type === "keydown" && e.key === "Enter" && (!jet.alive || msg.includes("ACCOMPLISHED"))) reset();
+    input[e.key] = e.type === "keydown";
+};
 
-const BOMB_RANGE = 120; // 自機の右横、数個分のブロックだけ壊せる程度の狭い範囲
+const pfx = (x, y, c, col) => {
+    for (let i = 0; i < c; i++) particles.push({ x, y, vx: (Math.random() - 0.5) * 8, vy: (Math.random() - 0.5) * 8, r: (Math.random() * 4 + 2) * S, a: 1, col });
+};
 
-function fireShot() {
-  // 画面内に自機弾が1発も無い状態で撃つほど強く、連射が続くほど弱くなる。
-  // 最大連射状態（画面内に3組以上）では威力0＝敵を壊せない（ボム専用）。
-  const activePairs = bullets.length / 2;
-  const powerLevels = [999, 2, 1, 0];
-  const power = powerLevels[Math.min(activePairs, powerLevels.length - 1)];
-  bullets.push({ x: player.x + 10, y: player.y, vx: 0, vy: -12, power });
-  bullets.push({ x: player.x, y: player.y + 10, vx: -12, vy: 0, power });
-}
+const loop = () => {
+    let groundY = canvas.height - 120;
+    if (enemies.length < 3 && Math.random() < 0.02) enemies.push({ x: canvas.width + 50, y: 50 + Math.random() * (groundY - 200), vx: -(1.5 + Math.random() * 2.5) });
 
-function triggerBomb() {
-  // 自機の右横から発動する小規模なボム。範囲内（数個分）の敵だけを破壊する。
-  const rangeStart = player.x;
-  const rangeEnd = player.x + BOMB_RANGE;
-  bombEffects.push({ x: rangeStart, y: player.y + player.h / 2, radius: 0, maxRadius: BOMB_RANGE, alpha: 1 });
-
-  const affectedCols = new Set();
-  enemies.forEach(e => {
-    if (e.x >= rangeStart && e.x <= rangeEnd) {
-      e.destroyed = true;
-      if (e.landed) affectedCols.add(e.col);
-      score += 50;
-    }
-  });
-  enemies = enemies.filter(e => !e.destroyed);
-  affectedCols.forEach(col => collapseColumn(col));
-  updateUI();
-}
-
-function updateUI() { ui.innerText = `SCORE: ${score}`; }
-
-function update() {
-  if (gameOver) return;
-  frameCount++;
-  stars.forEach(s => { s.y += s.speed; if (s.y > canvas.height) s.y = 0; });
-
-  if (keys['ArrowLeft'] && player.x > 0) player.x -= 7;
-  if (keys['ArrowRight'] && player.x < canvas.width - player.w) player.x += 7;
-
-  // 長押し中は連続射出
-  if (spaceHeld) {
-    if (shootCooldown <= 0) {
-      fireShot();
-      shootCooldown = SHOOT_INTERVAL;
-    } else {
-      shootCooldown--;
-    }
-  }
-
-  bullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
-  bullets = bullets.filter(b => b.x > 0 && b.x < canvas.width && b.y > 0 && b.y < canvas.height && b.active !== false);
-
-  if (Math.random() < 0.02) {
-    const col = Math.min(COLS - 1, Math.max(0, Math.round(player.x / CELL)));
-    const type = pickBlockType();
-    enemies.push({ x: col * CELL, y: -30, col, landed: false, hp: type.hp, maxHp: type.hp, color: type.color });
-  }
-
-  const hitCols = new Set();
-
-  enemies.forEach(e => {
-    if (!e.landed) {
-      e.y += 3;
-      const landY = getLandY(e.col);
-      if (e.y >= landY) {
-        e.y = landY;
-        e.landed = true;
-      }
-    } else if (e.fallTarget !== undefined) {
-      // 破壊されたブロックの上に積まれていた分が、隙間を詰めて落下する
-      e.y += 4;
-      if (e.y >= e.fallTarget) {
-        e.y = e.fallTarget;
-        delete e.fallTarget;
-      }
-    } else {
-      if (player.x < e.x + 30 && player.x + player.w > e.x && player.y < e.y + 30 && player.y + player.h > e.y) {
-        gameOver = true;
-      }
-    }
-
-    bullets.forEach(b => {
-      // 弾の当たり判定は見た目(15px)の1.5倍で判定し、ブロックに当たりやすくする
-      const hitSize = 15 * 1.5;
-      const bcx = b.x + 7.5, bcy = b.y + 7.5;
-      const overlap = (bcx - hitSize / 2) < (e.x + 30) && (bcx + hitSize / 2) > e.x &&
-                       (bcy - hitSize / 2) < (e.y + 30) && (bcy + hitSize / 2) > e.y;
-      if (b.active !== false && overlap) {
-        b.active = false;
-        if (b.power > 0) {
-          e.hp -= b.power;
-          if (e.hp <= 0) {
-            e.destroyed = true;
-            if (e.landed) hitCols.add(e.col);
-            score += 100 * e.maxHp;
-          }
-          updateUI();
+    if (jet.alive) {
+        if (input.ArrowLeft) jet.a -= 0.05;
+        if (input.ArrowRight) jet.a += 0.05;
+        if (input.ArrowUp) {
+            jet.vx += Math.cos(jet.a) * 0.18; jet.vy += Math.sin(jet.a) * 0.18; jet.land = false;
+            if (msg.includes("TAKE OFF")) msg = "MISSION: DESTROY ENEMIES & LAND SAFE";
         }
-      }
-    });
-  });
+        if (!jet.land) { jet.vy += 0.06; jet.vx *= 0.99; jet.vy *= 0.99; }
+        jet.x += jet.vx; jet.y += jet.vy;
+        jet.x = Math.max(0, Math.min(canvas.width, jet.x)); jet.y = Math.max(0, jet.y);
 
-  enemies = enemies.filter(e => !e.destroyed && e.y < 900);
-  hitCols.forEach(col => collapseColumn(col));
-  bullets = bullets.filter(b => b.active !== false);
-
-  // ボムエフェクト更新
-  bombEffects.forEach(fx => { fx.radius += 25; fx.alpha -= 0.04; });
-  bombEffects = bombEffects.filter(fx => fx.alpha > 0);
-}
-
-function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  stars.forEach(s => { ctx.fillStyle = '#fff'; ctx.fillRect(s.x, s.y, s.size, s.size); });
-
-  ctx.fillStyle = '#0ff'; ctx.fillRect(player.x, player.y, player.w, player.h);
-  ctx.fillStyle = '#00ffff'; bullets.forEach(b => ctx.fillRect(b.x, b.y, 15, 15));
-  enemies.forEach(e => {
-    ctx.fillStyle = e.color;
-    ctx.fillRect(e.x, e.y, 30, 30);
-    if (e.maxHp > 1) {
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = e.hp; // 残り耐久値が高いほど枠が太い
-      ctx.strokeRect(e.x + 1, e.y + 1, 28, 28);
+        if (jet.y >= groundY) {
+            if (jet.x >= 75 && jet.x <= 375) { // 空母の判定も1.5倍（幅300）
+                let spd = Math.sqrt(jet.vx * jet.vx + jet.vy * jet.vy);
+                if (spd < 3.0 && Math.abs((jet.a + Math.PI) % (Math.PI * 2) - Math.PI) < 0.3) {
+                    jet.y = groundY; jet.vx = jet.vy = jet.a = 0; jet.land = true;
+                    if (jet.score >= 3) { msg = "MISSION ACCOMPLISHED! PRESS 'ENTER' TO RESTART"; msgC = "#0f0"; }
+                    else { msg = "LANDED. DESTROY MORE ENEMIES TO WIN!"; msgC = "#ff0"; }
+                } else if (!jet.land) { jet.alive = false; pfx(jet.x, jet.y, 40, "#f50"); msg = "CRASHED ON CARRIER! PRESS 'ENTER' TO RETRY"; msgC = "#f00"; }
+            } else { jet.alive = false; pfx(jet.x, jet.y, 40, "#0af"); msg = "CRASHED INTO THE SEA! PRESS 'ENTER' TO RETRY"; msgC = "#f00"; }
+        }
     }
-  });
 
-  // ボムエフェクト（フラッシュなし・自機右横の狭い範囲だけに描画するリング）
-  bombEffects.forEach(fx => {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(player.x, 0, BOMB_RANGE, canvas.height);
-    ctx.clip(); // 自機右横の狭い範囲だけに描画を制限
-    ctx.beginPath();
-    ctx.arc(fx.x, fx.y, Math.min(fx.radius, fx.maxRadius), 0, Math.PI * 2);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = `rgba(0,255,0,${fx.alpha})`;
-    ctx.stroke();
-    ctx.restore();
-  });
+    bullets.forEach((b, i) => { b.x += b.vx; b.y += b.vy; if (--b.l <= 0) bullets.splice(i, 1); });
+    enemies.forEach((e, ei) => {
+        e.x += e.vx;
+        if (jet.alive && Math.hypot(e.x - jet.x, e.y - jet.y) < 25 * S) { jet.alive = false; pfx(jet.x, jet.y, 40, "#f50"); pfx(e.x, e.y, 30, "#f50"); enemies.splice(ei, 1); msg = "SHOT DOWN! PRESS 'ENTER' TO RETRY"; msgC = "#f00"; }
+        bullets.forEach((b, bi) => {
+            if (Math.hypot(b.x - e.x, b.y - e.y) < 20 * S) { pfx(e.x, e.y, 30, "#f90"); enemies.splice(ei, 1); bullets.splice(bi, 1); jet.score++; }
+        });
+        if (e.x < -50) enemies.splice(ei, 1);
+    });
+    particles.forEach((p, i) => { p.x += p.vx; p.y += p.vy; if ((p.a -= 0.02) <= 0) particles.splice(i, 1); });
 
-  // チャージゲージ（常時表示。長押ししていない間は0のまま）
-  {
-    const holdFrames = spaceHeld ? frameCount - chargeStartFrame : 0;
-    const ratio = Math.min(1, holdFrames / CHARGE_THRESHOLD);
-    ctx.fillStyle = '#333';
-    ctx.fillRect(10, 10, 100, 10);
-    ctx.fillStyle = ratio >= 1 ? '#0f0' : '#0ff';
-    ctx.fillRect(10, 10, 100 * ratio, 10);
-    ctx.strokeStyle = '#fff';
-    ctx.strokeRect(10, 10, 100, 10);
-  }
-  if (gameOver) {
-    ctx.fillStyle = 'rgba(0,0,0,0.7)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#f44';
-    ctx.font = 'bold 40px sans-serif';
-    ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 20);
-    ctx.fillStyle = '#fff';
-    ctx.font = '20px sans-serif';
-    ctx.fillText(`SCORE: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
-    ctx.font = '14px sans-serif';
-    ctx.fillText('何かキーを押してリスタート', canvas.width / 2, canvas.height / 2 + 50);
-    ctx.textAlign = 'left';
-  }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // 空母の描画（1.5倍サイズ）
+    ctx.fillStyle = "#55555d"; 
+    ctx.fillRect(75, groundY, 300, 45); 
+    ctx.fillRect(135, groundY - 37, 45, 37);
+    ctx.fillStyle = "#fff"; 
+    ctx.fillRect(75, groundY + 3, 300, 3);
 
-  requestAnimationFrame(() => { update(); draw(); });
-}
-draw();
+    // 敵の描画（1.5倍サイズ）
+    enemies.forEach(e => { 
+        ctx.fillStyle = "#f33"; ctx.fillRect(e.x - 15, e.y - 15, 30, 30); 
+        ctx.fillStyle = "#0ff"; ctx.fillRect(e.x - 12, e.y - 7, 7, 7); 
+    });
+    
+    // 弾の描画（1.5倍サイズ）
+    bullets.forEach(b => { ctx.fillStyle = "#ff0"; ctx.beginPath(); ctx.arc(b.x, b.y, 4.5, 0, 7); ctx.fill(); });
+
+    // 自機の描画（1.5倍サイズ）
+    if (jet.alive) {
+        ctx.save(); ctx.translate(jet.x, jet.y); ctx.rotate(jet.a); ctx.scale(S, S);
+        ctx.fillStyle = "#aaa"; ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(-15, -8); ctx.lineTo(-10, 0); ctx.lineTo(-15, 8); ctx.fill();
+        ctx.fillStyle = "#888"; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-18, -12); ctx.lineTo(-12, -12); ctx.fill();
+        ctx.fillStyle = "#0ff"; ctx.fillRect(3, -4, 6, 4);
+        if (input.ArrowUp) { ctx.fillStyle = "#f10"; ctx.beginPath(); ctx.moveTo(-12, -3); ctx.lineTo(-25 - Math.random() * 10, 0); ctx.lineTo(-12, 3); ctx.fill(); }
+        ctx.restore();
+    }
+
+    particles.forEach(p => { ctx.save(); ctx.globalAlpha = p.a; ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); ctx.restore(); });
+
+    // UIテキスト
+    ctx.fillStyle = "#fff"; ctx.font = "18px monospace";
+    ctx.fillText(`SCORE: ${jet.score} / 3`, 30, 40);
+    ctx.fillText(`SPEED: ${jet.land ? 0 : Math.round(Math.hypot(jet.vx, jet.vy) * 15)} kn (MAX: 50)`, 30, 70);
+    ctx.fillStyle = msgC; ctx.font = "bold 26px monospace"; ctx.textAlign = "center"; ctx.fillText(msg, canvas.width / 2, 150); ctx.textAlign = "left";
+
+    requestAnimationFrame(loop);
+};
+reset(); loop();
 </script>
 </body>
 </html>
